@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DARK KNIGHT — Flamebound</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080609;color:#eee;font-family:Georgia,serif}
+  body{display:flex;align-items:center;justify-content:center}
+  #wrap{position:relative;width:min(100vw,1280px);aspect-ratio:16/9;max-height:100vh;background:#0b080a;box-shadow:0 0 50px #000}
+  canvas{width:100%;height:100%;display:block;image-rendering:auto}
+  #hint{position:absolute;left:18px;bottom:12px;color:#bcae9d;font:12px/1.3 system-ui,sans-serif;opacity:.75;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="wrap">
+<canvas id="game" width="1280" height="720"></canvas>
+<div id="hint" style="display:none"></div>
+</div>
+<script>
+"use strict";
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = canvas.width, H = canvas.height;
+
+const cover = new Image(), playerImg = new Image(), enemyImg = new Image(), castleScene = new Image();
+cover.src = "assets/cover.jpg";
+playerImg.src = "assets/player.png";
+enemyImg.src = "assets/enemy.png";
+castleScene.src = "assets/castle_scene.jpg";
+
+const keys = {};
+addEventListener("keydown", e => {
+  const k = e.key.toLowerCase();
+  if([" ","arrowup","arrowdown","arrowleft","arrowright"].includes(e.key.toLowerCase())) e.preventDefault();
+  if(mode==="menu" && e.key!=="Escape"){
+    setMode("play");
+    return;
+  }
+  if((mode==="dead" || mode==="win") && k==="r"){
+    setMode("play");
+    return;
+  }
+  if((mode==="dead" || mode==="win") && k==="m"){
+    setMode("menu");
+    return;
+  }
+  keys[k] = true;
+  if(e.key === "Escape") setMode("menu");
+});
+addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+
+let mode = "menu";
+let last = 0, time = 0;
+let cameraX = 0;
+let shake = 0;
+let particles = [];
+let projectiles = [];
+let thrownSwords = [];
+let enemies = [];
+let fireballs = [];
+let score = 0;
+let wave = 1;
+let message = "";
+let messageTimer = 0;
+
+const world = {
+  width: 6200,
+  ground: 590
+};
+
+const player = {
+  x: 260, y: 480, w: 92, h: 112,
+  vx:0, vy:0, speed:330, jump:650,
+  facing:1, hp:100, maxHp:100,
+  attack:0, attackCooldown:0, attackStyle:"light", block:0, shootCooldown:0,
+  invuln:0, onGround:false, dead:false
+};
+
+function setMode(m){
+  mode = m;
+  if(m==="play") resetGame();
+}
+
+function resetGame(){
+  player.x=260; player.y=470; player.vx=0; player.vy=0;
+  player.hp=100; player.dead=false; player.attack=0; player.attackCooldown=0;
+  player.block=0; player.shootCooldown=0; player.attackStyle="light"; player.invuln=0;
+  cameraX=0; score=0; wave=1; particles=[]; projectiles=[]; thrownSwords=[]; fireballs=[];
+  spawnWave();
+}
+
+function spawnWave(){
+  enemies=[];
+  const count = Math.min(7, 3 + wave);
+  for(let i=0;i<count;i++){
+    enemies.push({
+      x: 900 + i*620 + Math.random()*180,
+      y: 465, w:92, h:118,
+      vx:0, hp:60 + wave*12, maxHp:60 + wave*12,
+      attack:0, cooldown:Math.random()*1.2,
+      hit:0, dead:false, dir:-1
+    });
+  }
+  message = "WAVE " + wave;
+  messageTimer=1.5;
+}
+
+function nextWave(){
+  wave++;
+  if(wave>4){ mode="win"; return; }
+  player.hp=Math.min(player.maxHp, player.hp+30);
+  spawnWave();
+}
+
+function rectsOverlap(a,b){
+  return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y;
+}
+
+function hurtPlayer(dmg){
+  if(player.invuln>0) return;
+  if(player.block>0) dmg=Math.ceil(dmg*.22);
+  player.hp-=dmg; player.invuln=.55; shake=8;
+  burst(player.x+player.w/2, player.y+50, 12, "#e52b18");
+  if(player.hp<=0){player.hp=0; player.dead=true; mode="dead";}
+}
+
+function damageEnemy(e,dmg,dir){
+  if(e.dead) return;
+  e.hp-=dmg; e.hit=.18; e.vx += dir*120; shake=5;
+  burst(e.x+e.w/2,e.y+55,10,"#ff3a16");
+  if(e.hp<=0){
+    e.dead=true; score+=100;
+    burst(e.x+e.w/2,e.y+60,28,"#ff5b18");
+  }
+}
+
+function burst(x,y,n,color){
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2, s=60+Math.random()*260;
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-80,life:.3+Math.random()*.6,max:.9,size:2+Math.random()*6,color});
+  }
+}
+
+function update(dt){
+  time+=dt;
+  if(messageTimer>0) messageTimer-=dt;
+  if(shake>0) shake=Math.max(0,shake-dt*22);
+
+  if(mode!=="play") return;
+
+  // Player movement
+  let move=0;
+  if(keys["a"]) move-=1;
+  if(keys["d"]) move+=1;
+  player.vx = move * player.speed;
+  if(move) player.facing=move;
+  if(keys[" "] && player.onGround){ player.vy=-player.jump; player.onGround=false; }
+  player.vy += 1650*dt;
+  player.x += player.vx*dt;
+  player.y += player.vy*dt;
+
+  if(player.y+player.h >= world.ground){
+    player.y=world.ground-player.h; player.vy=0; player.onGround=true;
+  }
+  player.x=Math.max(0,Math.min(world.width-player.w,player.x));
+
+  if(player.invuln>0) player.invuln-=dt;
+  if(player.attackCooldown>0) player.attackCooldown-=dt;
+  if(player.shootCooldown>0) player.shootCooldown-=dt;
+  player.attack=Math.max(0,player.attack-dt);
+  player.block = keys["k"] ? .1 : 0;
+
+  // J = sword slash, usable on ground or while jumping
+  if(keys["j"] && player.attackCooldown<=0){
+    player.attackStyle="light";
+    player.attack=.30;
+    player.attackCooldown=.38;
+    const airborne = player.y < 430;
+    const hb=airborne
+      ? {x:player.facing>0?player.x+35:player.x-92,y:player.y+5,w:100,h:105}
+      : {x:player.facing>0?player.x+48:player.x-72,y:player.y+18,w:78,h:82};
+    for(const e of enemies){
+      if(!e.dead && rectsOverlap(hb,e)) damageEnemy(e,airborne?40:32,player.facing);
+    }
+    burst(player.x+player.w/2+player.facing*55,player.y+50,5,"#d9dde2");
+  }
+
+  // L = throw the sword straight at the nearest enemy.
+  if(keys["l"] && player.attackCooldown<=0){
+    player.attackStyle="throw";
+    player.attack=.36;
+    player.attackCooldown=.78;
+    const airborne = player.y < 430;
+    const swordX = player.x + player.w/2 + player.facing*28;
+    const swordY = player.y + (airborne ? 38 : 52);
+    thrownSwords.push({
+      x:swordX, y:swordY,
+      vx:player.facing*(airborne ? 980 : 880),
+      vy:airborne ? 35 : 0,
+      life:1.5,
+      angle:player.facing>0?(airborne?-0.35:0):(airborne?Math.PI+0.35:Math.PI),
+      hit:false
+    });
+    burst(swordX,swordY,8,"#e7edf3");
+  }
+
+  // Enemies
+  for(const e of enemies){
+    if(e.dead) continue;
+    e.cooldown-=dt;
+    e.hit=Math.max(0,e.hit-dt);
+    const dx=(player.x-player.x*0+0)-e.x; // retained for simple readable AI
+    const pdx=player.x-e.x;
+    e.dir=pdx>=0?1:-1;
+    if(Math.abs(pdx)<520){
+      e.vx += Math.sign(pdx)*180*dt;
+      e.vx *= .88;
+      e.x += e.vx*dt;
+    }else{
+      e.x += e.dir*70*dt;
+    }
+    e.x=Math.max(0,Math.min(world.width-e.w,e.x));
+
+    if(Math.abs(pdx)<105 && e.cooldown<=0){
+      e.cooldown=1.05;
+      e.attack=.25;
+      hurtPlayer(14+wave*2);
+    }
+    e.attack=Math.max(0,e.attack-dt);
+  }
+
+  // Thrown sword projectiles.
+  for(const s of thrownSwords){
+    s.x += s.vx*dt;
+    if(s.vy) { s.y += s.vy*dt; s.vy += 260*dt; }
+    s.angle += dt*18*(s.vx>=0?1:-1);
+    s.life -= dt;
+
+    for(const e of enemies){
+      if(!e.dead && !s.hit &&
+         s.x > e.x-18 && s.x < e.x+e.w+18 &&
+         s.y > e.y+5 && s.y < e.y+e.h){
+        damageEnemy(e,58,Math.sign(s.vx));
+        s.hit=true;
+        s.life=.12;
+        burst(s.x,s.y,14,"#ffffff");
+      }
+    }
+  }
+  thrownSwords=thrownSwords.filter(s=>s.life>0 && s.x>-150 && s.x<world.width+150);
+
+  // Particles
+  for(const p of particles){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=420*dt;p.life-=dt;}
+  particles=particles.filter(p=>p.life>0);
+
+  if(enemies.every(e=>e.dead)){
+    if(wave<4) nextWave(); else mode="win";
+  }
+
+  cameraX += ((player.x-420)-cameraX)*Math.min(1,dt*5);
+  cameraX=Math.max(0,Math.min(world.width-W,cameraX));
+}
+
+function draw(){
+  ctx.save();
+  const sx=(Math.random()-.5)*shake, sy=(Math.random()-.5)*shake;
+  ctx.translate(sx,sy);
+
+  if(mode==="menu") drawMenu();
+  else if(mode==="controls") drawControls();
+  else if(mode==="exit") drawExit();
+  else if(mode==="win") drawEnd(true);
+  else if(mode==="dead") drawEnd(false);
+  else drawGame();
+
+  ctx.restore();
+}
+
+function gradientBg(){
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,"#120b14"); g.addColorStop(.48,"#271018"); g.addColorStop(1,"#08070a");
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+}
+
+function drawMenu(){
+  // Full-screen cover only: no buttons or text over the image.
+  ctx.fillStyle="#000";
+  ctx.fillRect(0,0,W,H);
+
+  const iw=cover.naturalWidth || 1200;
+  const ih=cover.naturalHeight || 800;
+  const scale=Math.max(W/iw,H/ih);
+  const dw=iw*scale, dh=ih*scale;
+  const dx=(W-dw)/2, dy=(H-dh)/2;
+  ctx.drawImage(cover,dx,dy,dw,dh);
+}
+function button(x,y,w,h,label,action){
+  const hover = mouse.x>=x&&mouse.x<=x+w&&mouse.y>=y&&mouse.y<=y+h;
+  ctx.fillStyle=hover?"#4a1410":"#210d0d";ctx.fillRect(x,y,w,h);
+  ctx.strokeStyle=hover?"#ff4a22":"#7e2b1e";ctx.lineWidth=2;ctx.strokeRect(x,y,w,h);
+  ctx.fillStyle=hover?"#fff2db":"#d7c7b1";ctx.font="bold 22px Georgia";ctx.fillText(label,x+24,y+39);
+}
+const mouse={x:-1,y:-1};
+canvas.addEventListener("mousemove",e=>{
+  const r=canvas.getBoundingClientRect();
+  mouse.x=(e.clientX-r.left)*W/r.width; mouse.y=(e.clientY-r.top)*H/r.height;
+});
+canvas.addEventListener("click",e=>{
+  if(mode==="menu"){
+    setMode("play");
+    return;
+  }
+  if(mode==="dead" || mode==="win"){
+    if(mouse.x>=90 && mouse.x<=340 && mouse.y>=330 && mouse.y<390) setMode("play");
+    else if(mouse.x>=90 && mouse.x<=340 && mouse.y>=410 && mouse.y<470) setMode("menu");
+  }
+});
+
+function drawControls(){
+  gradientBg();
+  ctx.fillStyle="#eee3cf";ctx.font="bold 42px Georgia";ctx.fillText("CONTROLS",90,90);
+  ctx.fillStyle="#ff4320";ctx.fillRect(90,112,520,3);
+  const rows=[
+    ["W A S D","เดินซ้าย / ขวา และเคลื่อนที่"],
+    ["SPACE","กระโดด"],
+    ["J","โจมตีระยะประชิด"],
+    ["K","ป้องกัน / ลดความเสียหาย"],
+    ["L","เขวี้ยงดาบใส่ศัตรู (กลางอากาศได้)"],
+    ["ESC","กลับเมนู"]
+  ];
+  let y=175;
+  for(const [key,desc] of rows){
+    ctx.fillStyle="#261416";ctx.fillRect(90,y-30,180,50);
+    ctx.strokeStyle="#7e2b1e";ctx.strokeRect(90,y-30,180,50);
+    ctx.fillStyle="#ffbc75";ctx.font="bold 22px system-ui";ctx.fillText(key,110,y+4);
+    ctx.fillStyle="#d6c9bb";ctx.font="18px system-ui";ctx.fillText(desc,300,y+3);
+    y+=72;
+  }
+  button(90,620,240,54,"กลับเมนู","menu");
+}
+
+function drawExit(){
+  gradientBg();
+  ctx.fillStyle="#eee3cf";ctx.font="bold 48px Georgia";ctx.fillText("GAME EXIT",90,180);
+  ctx.fillStyle="#b9aaa0";ctx.font="19px system-ui";ctx.fillText("ออกจากหน้าการเล่นแล้ว — เบราว์เซอร์จะไม่อนุญาตให้หน้าเว็บปิดตัวเอง",90,225);
+  ctx.fillText("กดปุ่มด้านล่างเพื่อกลับหน้าเมนู หรือปิดแท็บนี้ได้เลย",90,258);
+  button(90,330,280,60,"กลับหน้าเมนู","menu");
+}
+
+function drawEnd(win){
+  gradientBg();
+  ctx.fillStyle=win?"#ffbd61":"#e8331d";
+  ctx.font="900 64px Georgia";ctx.fillText(win?"VICTORY":"YOU DIED",90,180);
+  ctx.fillStyle="#d8c9bc";ctx.font="20px system-ui";
+  ctx.fillText(win?"เปลวเพลิงถูกพิชิต อาณาจักรรอดพ้น":"อัศวินดำล้มลงในสมรภูมิ",90,225);
+  ctx.fillText("คะแนน: "+score,90,265);
+  button(90,330,250,60,"เล่นอีกครั้ง [R]","play");
+  button(90,410,250,60,"กลับหน้าปก [M]","menu");
+  ctx.fillStyle="#a99b90";ctx.font="15px system-ui";
+  ctx.fillText("กด R = เล่นใหม่   •   M / ESC = กลับหน้าปก",90,505);
+}
+
+function drawGame(){
+  // Supplied abandoned-castle artwork as the main gameplay background.
+  ctx.fillStyle="#08090c";
+  ctx.fillRect(0,0,W,H);
+
+  const bgW = W * 1.12;
+  const bgH = H;
+  const bgX = -((cameraX / Math.max(1, world.width-W)) * (bgW-W));
+  ctx.globalAlpha = 0.98;
+  ctx.drawImage(castleScene, bgX, 0, bgW, bgH);
+  ctx.globalAlpha = 1;
+
+  ctx.save();ctx.translate(-cameraX,0);
+  drawGround();
+
+  // enemies
+  for(const e of enemies) if(!e.dead) drawEnemy(e);
+
+
+  // Draw flying thrown swords.
+  for(const s of thrownSwords){
+    ctx.save();
+    ctx.translate(s.x,s.y);
+    ctx.rotate(s.angle);
+    ctx.shadowColor="#ffffff";
+    ctx.shadowBlur=10;
+    ctx.fillStyle="#d9dde2";
+    ctx.beginPath();
+    ctx.moveTo(-4,-5); ctx.lineTo(48,-5); ctx.lineTo(61,0);
+    ctx.lineTo(48,5); ctx.lineTo(-4,5); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle="#59616a";ctx.lineWidth=2;ctx.stroke();
+    ctx.strokeStyle="#9b6625";ctx.lineWidth=6;
+    ctx.beginPath();ctx.moveTo(-8,-13);ctx.lineTo(-8,13);ctx.stroke();
+    ctx.strokeStyle="#3a2116";ctx.lineWidth=7;
+    ctx.beginPath();ctx.moveTo(-27,0);ctx.lineTo(-8,0);ctx.stroke();
+    ctx.fillStyle="#c18a35";ctx.beginPath();ctx.arc(-29,0,4,0,Math.PI*2);ctx.fill();
+    ctx.restore();
+  }
+
+  drawPlayer();
+  for(const p of particles){
+    ctx.globalAlpha=Math.max(0,p.life/p.max);
+    ctx.fillStyle=p.color;ctx.fillRect(p.x,p.y,p.size,p.size);
+  }
+  ctx.globalAlpha=1;
+  ctx.restore();
+
+  // UI
+  ctx.fillStyle="rgba(5,5,7,.78)";ctx.fillRect(24,22,330,78);
+  ctx.strokeStyle="#5e281f";ctx.strokeRect(24,22,330,78);
+  ctx.fillStyle="#d8c9bc";ctx.font="bold 15px system-ui";ctx.fillText("DARK KNIGHT",42,46);
+  ctx.fillStyle="#2b1718";ctx.fillRect(42,60,250,16);
+  ctx.fillStyle="#e83b1e";ctx.fillRect(42,60,250*(player.hp/player.maxHp),16);
+  ctx.fillStyle="#fff1df";ctx.font="bold 12px system-ui";ctx.fillText("HP "+player.hp+"/"+player.maxHp,50,73);
+  ctx.fillStyle="#bcae9d";ctx.font="13px system-ui";ctx.fillText("WAVE "+wave+"   SCORE "+score,42,92);
+
+  if(messageTimer>0){
+    ctx.globalAlpha=Math.min(1,messageTimer*2);
+    ctx.fillStyle="#ffbc61";ctx.font="900 44px Georgia";ctx.textAlign="center";ctx.fillText(message,W/2,120);ctx.textAlign="left";ctx.globalAlpha=1;
+  }
+}
+
+function drawMountains(){
+  // Abandoned-castle skyline: broken walls, dead trees and distant ruins.
+  ctx.fillStyle="#171018";
+  for(let i=0;i<8;i++){
+    const x=i*900-120;
+    ctx.beginPath();ctx.moveTo(x,500);ctx.lineTo(x+210,260+(i%2)*35);ctx.lineTo(x+420,500);ctx.closePath();ctx.fill();
+  }
+  ctx.fillStyle="#0c0a10";
+  for(let i=0;i<12;i++){
+    const x=i*560+120;
+    const h=110+(i%4)*45;
+    ctx.fillRect(x,500-h,55,h);
+    ctx.fillRect(x+12,500-h-35,31,35);
+    ctx.beginPath();ctx.moveTo(x+5,500-h-35);ctx.lineTo(x+27,500-h-78);ctx.lineTo(x+50,500-h-35);ctx.closePath();ctx.fill();
+  }
+}
+
+function drawCastle(){
+  // Large ruined fortress in the background.
+  for(let i=0;i<5;i++){
+    const x=i*1280+380;
+    ctx.fillStyle="#0b090e";ctx.fillRect(x,300,560,290);
+    ctx.fillStyle="#17131a";ctx.fillRect(x+35,250,115,340);ctx.fillRect(x+410,230,105,360);
+    ctx.fillStyle="#09070b";
+    ctx.beginPath();ctx.moveTo(x+10,250);ctx.lineTo(x+92,165);ctx.lineTo(x+172,250);ctx.closePath();ctx.fill();
+    ctx.beginPath();ctx.moveTo(x+390,230);ctx.lineTo(x+462,135);ctx.lineTo(x+535,230);ctx.closePath();ctx.fill();
+    // Broken central roofline
+    ctx.beginPath();ctx.moveTo(x+165,300);ctx.lineTo(x+220,220);ctx.lineTo(x+285,275);ctx.lineTo(x+335,190);ctx.lineTo(x+405,300);ctx.closePath();ctx.fill();
+    // Empty windows / collapsed openings
+    ctx.fillStyle="#05050a";
+    for(let w=0;w<7;w++){
+      const wx=x+65+w*65;
+      ctx.fillRect(wx,350+(w%2)*34,28,62);
+      if(w%3===0) ctx.fillRect(wx-8,412+(w%2)*34,44,12);
+    }
+    // Broken battlements
+    ctx.fillStyle="#111017";
+    for(let b=0;b<13;b++){
+      if(b%4!==2) ctx.fillRect(x+12+b*43,285-(b%3)*8,27,28);
+    }
+  }
+  // Foreground ruined wall silhouette
+  ctx.fillStyle="#09080c";
+  ctx.fillRect(0,515,world.width,75);
+  for(let x=40;x<world.width;x+=95){
+    ctx.fillRect(x,485-(x%190===0?28:0),55,30);
+  }
+  // Dead trees
+  ctx.strokeStyle="#09080c";ctx.lineWidth=9;
+  for(let i=0;i<10;i++){
+    const x=i*690+120;
+    ctx.beginPath();ctx.moveTo(x,560);ctx.lineTo(x-12,420);ctx.lineTo(x-65,355);ctx.moveTo(x-12,420);ctx.lineTo(x+45,365);ctx.moveTo(x-20,455);ctx.lineTo(x-70,430);ctx.stroke();
+  }
+}
+
+function drawGround(){
+  ctx.fillStyle="#0a090b";ctx.fillRect(0,world.ground,W+world.width,130);
+  ctx.fillStyle="#24191a";ctx.fillRect(0,world.ground,world.width,12);
+  for(let x=0;x<world.width;x+=70){
+    ctx.fillStyle=(x/70)%2===0?"#171115":"#21161a";
+    ctx.fillRect(x,world.ground+12,64,45);
+    ctx.strokeStyle="#322126";ctx.strokeRect(x,world.ground+12,64,45);
+  }
+}
+
+
+function drawPlayer(){
+  if(player.invuln>0 && Math.floor(time*20)%2===0) return;
+  const imgW=150,imgH=145;
+  const x=player.x+player.w/2-imgW/2, y=player.y-28;
+  ctx.save();
+  if(player.facing<0){ctx.translate(x+imgW,y);ctx.scale(-1,1);ctx.drawImage(playerImg,0,0,imgW,imgH);}
+  else ctx.drawImage(playerImg,x,y,imgW,imgH);
+  if(player.attack>0){
+    ctx.globalAlpha=.75;ctx.strokeStyle="#ff4b1c";ctx.lineWidth=8;
+    ctx.beginPath();
+    const cx=player.x+player.w/2, cy=player.y+58;
+    if(player.facing>0) ctx.arc(cx,cy,75,-.9,.8); else ctx.arc(cx,cy,75,2.35,4.0);
+    ctx.stroke();ctx.globalAlpha=1;
+  }
+  if(player.block>0){
+    ctx.globalAlpha=.6;ctx.strokeStyle="#b7c9cf";ctx.lineWidth=4;
+    ctx.beginPath();ctx.arc(player.x+player.w/2+player.facing*40,player.y+54,52,-1.1,1.1);ctx.stroke();ctx.globalAlpha=1;
+  }
+
+  // Knight sword: dark-metal blade with a bright edge, held toward the facing direction.
+  ctx.save();
+  ctx.translate(player.x+player.w/2, player.y+61);
+  if(player.facing<0) ctx.scale(-1,1);
+  let swordTilt = -0.28;
+  if(player.attack>0){
+    const progress = 1 - (player.attack / (player.attackStyle==="throw" ? .36 : .30));
+    if(player.attackStyle==="throw"){
+      swordTilt = -1.15 + progress*0.75;
+    }else{
+      swordTilt = -1.05 + progress*1.85;
+    }
+  }
+  ctx.rotate(swordTilt);
+  ctx.lineCap="round";
+
+  // blade
+  ctx.fillStyle="#d9dde2";
+  ctx.beginPath();
+  ctx.moveTo(8,-7);
+  ctx.lineTo(78,-7);
+  ctx.lineTo(95,0);
+  ctx.lineTo(78,7);
+  ctx.lineTo(8,7);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle="#5b626b";ctx.lineWidth=2;ctx.stroke();
+
+  // blade highlight
+  ctx.strokeStyle="#ffffff";ctx.lineWidth=2;
+  ctx.beginPath();ctx.moveTo(18,-3);ctx.lineTo(78,-3);ctx.stroke();
+
+  // guard
+  ctx.strokeStyle="#8e5a20";ctx.lineWidth=7;
+  ctx.beginPath();ctx.moveTo(0,-15);ctx.lineTo(0,15);ctx.stroke();
+
+  // grip + pommel
+  ctx.strokeStyle="#3a2116";ctx.lineWidth=8;
+  ctx.beginPath();ctx.moveTo(-22,0);ctx.lineTo(0,0);ctx.stroke();
+  ctx.fillStyle="#c18a35";ctx.beginPath();ctx.arc(-25,0,5,0,Math.PI*2);ctx.fill();
+  ctx.restore();
+
+  // Visible sword-swing arc, purely melee.
+  if(player.attack>0 && player.attackStyle!=="throw"){
+    const progress = 1 - player.attack / .30;
+    const airborne = player.y < 430;
+    const reach = airborne ? 100 : 88;
+    const arcStart = player.facing>0 ? (-1.25 + progress*2.0) : (Math.PI+0.25-progress*2.0);
+    const arcEnd = player.facing>0 ? (0.55 + progress*2.0) : (Math.PI-1.55-progress*2.0);
+    ctx.save();
+    ctx.strokeStyle="rgba(230,235,240,.9)";
+    ctx.lineWidth=player.attackStyle==="heavy"?7:5;
+    ctx.shadowColor="#ffffff";ctx.shadowBlur=12;
+    ctx.beginPath();
+    ctx.arc(player.x+player.w/2,player.y+58,reach,arcStart,arcEnd);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function drawEnemy(e){
+  const imgW=145,imgH=145;
+  const x=e.x+e.w/2-imgW/2,y=e.y-24;
+  ctx.save();
+  // Source enemy faces LEFT. Flip only when the player is to the RIGHT,
+  // so the enemy always looks directly toward the knight.
+  if(e.dir>0){ctx.translate(x+imgW,y);ctx.scale(-1,1);ctx.drawImage(enemyImg,0,0,imgW,imgH);}
+  else ctx.drawImage(enemyImg,x,y,imgW,imgH);
+  ctx.restore();
+  // hp
+  ctx.fillStyle="#170a0b";ctx.fillRect(e.x,e.y-14,e.w,7);
+  ctx.fillStyle="#e43820";ctx.fillRect(e.x,e.y-14,e.w*Math.max(0,e.hp/e.maxHp),7);
+}
+
+let raf;
+function loop(t){
+  const dt=Math.min(.033,(t-last)/1000||.016); last=t;
+  update(dt); draw();
+  raf=requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
